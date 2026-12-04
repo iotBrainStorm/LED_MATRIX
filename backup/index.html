@@ -2417,6 +2417,202 @@
         </div>
       </div>
 
+      <!-- Playlist Schedule Modal -->
+      <div
+        id="schedule-modal"
+        style="margin: 0px !important"
+        class="fixed inset-0 z-[55] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 hidden"
+      >
+        <div
+          class="glass-panel w-full max-w-md rounded-2xl p-5 border border-slate-700 shadow-2xl space-y-4 text-xs"
+        >
+          <!-- Modal Header -->
+          <div
+            class="flex items-center justify-between border-b border-slate-800 pb-3"
+          >
+            <div class="flex items-center gap-2 overflow-hidden">
+              <svg
+                class="w-4 h-4 text-amber-400 shrink-0"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
+                />
+              </svg>
+              <div class="overflow-hidden">
+                <h3 class="text-sm font-bold text-white truncate">
+                  Playlist Schedule
+                </h3>
+                <p
+                  id="sch-modal-subtitle"
+                  class="text-[10px] font-mono-code text-cyan-400 truncate"
+                ></p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onclick="closeScheduleModal()"
+              class="w-7 h-7 flex items-center justify-center rounded-lg bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700 transition shrink-0"
+            >
+              ✕
+            </button>
+          </div>
+
+          <!-- Enable/Disable Schedule Switch -->
+          <div
+            class="flex items-center justify-between bg-slate-900/80 border border-slate-800 rounded-xl px-3.5 py-2.5"
+          >
+            <div>
+              <div class="text-slate-200 font-semibold">Enable Scheduling</div>
+              <div class="text-[10px] text-slate-400">
+                When OFF, playlist runs always (24/7)
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer">
+              <input
+                type="checkbox"
+                id="sch-enabled"
+                class="sr-only peer"
+                onchange="updateScheduleModalFields()"
+              />
+              <div
+                class="w-10 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-5 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500"
+              ></div>
+            </label>
+          </div>
+
+          <!-- Schedule Options (Shown when Enabled) -->
+          <div id="sch-fields-wrap" class="space-y-3 hidden">
+            <!-- Date Mode -->
+            <div>
+              <label
+                for="sch-date-mode"
+                class="block text-slate-300 mb-1 font-medium"
+                >Date Selection</label
+              >
+              <select
+                id="sch-date-mode"
+                onchange="updateScheduleModalFields()"
+                class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono-code focus:border-amber-400 outline-none transition"
+              >
+                <option value="everyday">Every Day</option>
+                <option value="before">Before</option>
+                <option value="after">After</option>
+                <option value="range">Date Range</option>
+              </select>
+            </div>
+
+            <!-- Date Pickers -->
+            <div id="sch-dates-grid" class="grid grid-cols-2 gap-3 hidden">
+              <div id="sch-start-date-wrap" class="hidden">
+                <label
+                  id="sch-start-date-label"
+                  for="sch-start-date"
+                  class="block text-slate-300 mb-1 font-medium"
+                  >Start Date</label
+                >
+                <input
+                  type="date"
+                  id="sch-start-date"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono-code focus:border-amber-400 outline-none"
+                />
+              </div>
+              <div id="sch-end-date-wrap" class="hidden">
+                <label
+                  id="sch-end-date-label"
+                  for="sch-end-date"
+                  class="block text-slate-300 mb-1 font-medium"
+                  >End Date</label
+                >
+                <input
+                  type="date"
+                  id="sch-end-date"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono-code focus:border-amber-400 outline-none"
+                />
+              </div>
+            </div>
+
+            <!-- Optional Time Range Toggle -->
+            <div
+              class="pt-2 border-t border-slate-800 flex items-center justify-between"
+            >
+              <div>
+                <div class="text-slate-200 font-medium">
+                  Optional Time Range
+                </div>
+                <div class="text-[10px] text-slate-400">
+                  Leave OFF for all-day. Overnight (e.g. 22:00–06:00) supported.
+                </div>
+              </div>
+              <label class="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  id="sch-use-time"
+                  class="sr-only peer"
+                  onchange="updateScheduleModalFields()"
+                />
+                <div
+                  class="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-4 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-cyan-500"
+                ></div>
+              </label>
+            </div>
+
+            <!-- Time Inputs -->
+            <div id="sch-time-wrap" class="grid grid-cols-2 gap-3 hidden">
+              <div>
+                <label
+                  for="sch-start-time"
+                  class="block text-slate-300 mb-1 font-medium"
+                  >Start Time</label
+                >
+                <input
+                  type="time"
+                  id="sch-start-time"
+                  value="09:00"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono-code focus:border-cyan-400 outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  for="sch-end-time"
+                  class="block text-slate-300 mb-1 font-medium"
+                  >End Time</label
+                >
+                <input
+                  type="time"
+                  id="sch-end-time"
+                  value="17:00"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono-code focus:border-cyan-400 outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Modal Actions -->
+          <div class="flex gap-2.5 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onclick="closeScheduleModal()"
+              class="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg transition"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onclick="savePlaylistSchedule()"
+              class="flex-1 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg transition shadow-[0_0_12px_rgba(245,158,11,0.3)]"
+            >
+              Save Schedule
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Rebooting Blurred Overlay Modal (30s Timer) -->
       <div
         id="rebooting-modal"
@@ -2447,7 +2643,7 @@
       <div
         id="toast-box"
         style="margin: 0px !important"
-        class="fixed bottom-6 right-6 z-50 transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none"
+        class="fixed bottom-6 right-6 z-[80] transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none"
       >
         <div
           id="toast-content"
@@ -5711,8 +5907,9 @@
         if (Array.isArray(data.playlists)) {
           playlists = data.playlists.map((pl, index) => ({
             ...pl,
-            id: pl.id || `pl_imported_${Date.now()}_${index}`, // Assign an ID if missing from ESP
+            id: pl.id || `pl_imported_${Date.now()}_${index}`,
             enabled: pl.enabled !== false,
+            schedule: normalizeSchedule(pl.schedule),
           }));
           renderPlaylistsUI();
         }
@@ -5962,6 +6159,275 @@
         renderQueuedScenesUI();
       }
 
+      // ==========================================
+      // PLAYLIST SCHEDULE & CONFLICT ENGINE
+      // ==========================================
+      let schedulingPlaylistId = null;
+
+      function getTodayDateStr() {
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      }
+
+      function normalizeSchedule(sch) {
+        const today = getTodayDateStr();
+        const s = sch || {};
+        return {
+          enabled: Boolean(s.enabled),
+          dateMode: ["everyday", "before", "after", "range"].includes(
+            s.dateMode,
+          )
+            ? s.dateMode
+            : "everyday",
+          startDate: s.startDate || today,
+          endDate: s.endDate || today,
+          useTime: Boolean(s.useTime),
+          startTime: s.startTime || "09:00",
+          endTime: s.endTime || "17:00",
+        };
+      }
+
+      function dateStrToInt(str) {
+        if (!str || str.length < 10) return null;
+        const n = parseInt(str.replace(/-/g, ""), 10);
+        return isNaN(n) ? null : n;
+      }
+
+      function timeStrToMin(str) {
+        if (!str || !str.includes(":")) return null;
+        const [h, m] = str.split(":").map(Number);
+        if (isNaN(h) || isNaN(m)) return null;
+        return h * 60 + m;
+      }
+
+      function getDateBounds(sch) {
+        if (!sch || !sch.enabled || sch.dateMode === "everyday") {
+          return [-Infinity, Infinity];
+        }
+        if (sch.dateMode === "before") {
+          return [-Infinity, dateStrToInt(sch.endDate) ?? Infinity];
+        }
+        if (sch.dateMode === "after") {
+          return [dateStrToInt(sch.startDate) ?? -Infinity, Infinity];
+        }
+        // range
+        const s = dateStrToInt(sch.startDate) ?? -Infinity;
+        const e = dateStrToInt(sch.endDate) ?? Infinity;
+        return [Math.min(s, e), Math.max(s, e)];
+      }
+
+      function getTimeSegments(sch) {
+        // Unscheduled or all-day -> full 24h [0, 1440)
+        if (!sch || !sch.enabled || !sch.useTime) {
+          return [[0, 1440]];
+        }
+        const s = timeStrToMin(sch.startTime);
+        const e = timeStrToMin(sch.endTime);
+        if (s === null || e === null || s === e) {
+          return [[0, 1440]];
+        }
+        if (s < e) {
+          return [[s, e]]; // Normal daytime range [s, e)
+        }
+        // Overnight range (e.g. 22:00 -> 06:00, or 18:00 -> 00:00)
+        const segs = [[s, 1440]];
+        if (e > 0) segs.push([0, e]);
+        return segs;
+      }
+
+      function schedulesConflict(schA, schB) {
+        // 1. Check Date Overlap (inclusive bounds)
+        const [aMin, aMax] = getDateBounds(schA);
+        const [bMin, bMax] = getDateBounds(schB);
+        const datesOverlap = aMin <= bMax && bMin <= aMax;
+        if (!datesOverlap) return false;
+
+        // 2. Check Time Overlap (half-open segments [start, end))
+        const segsA = getTimeSegments(schA);
+        const segsB = getTimeSegments(schB);
+        for (const [s1, e1] of segsA) {
+          for (const [s2, e2] of segsB) {
+            if (s1 < e2 && s2 < e1) return true;
+          }
+        }
+        return false;
+      }
+
+      function resolvePlaylistConflicts(activeId) {
+        const activePl = playlists.find((p) => p.id === activeId);
+        if (!activePl || activePl.enabled === false) return;
+
+        const disabledNames = [];
+        playlists.forEach((other) => {
+          if (other.id === activeId) return;
+          if (other.zone !== activePl.zone) return;
+          if (other.enabled === false) return;
+
+          if (schedulesConflict(activePl.schedule, other.schedule)) {
+            other.enabled = false;
+            disabledNames.push(other.name);
+          }
+        });
+
+        if (disabledNames.length > 0) {
+          showToast(
+            `Schedule conflict: auto-disabled ${disabledNames.join(", ")}`,
+          );
+          return true;
+        }
+        return false;
+      }
+
+      function formatScheduleSummary(sch) {
+        if (!sch || !sch.enabled) return "";
+        let datePart = "Every Day";
+        if (sch.dateMode === "before") datePart = `≤ ${sch.endDate}`;
+        else if (sch.dateMode === "after") datePart = `≥ ${sch.startDate}`;
+        else if (sch.dateMode === "range")
+          datePart = `${sch.startDate} → ${sch.endDate}`;
+
+        const timePart = sch.useTime
+          ? `${sch.startTime}–${sch.endTime}`
+          : "All Day";
+        return `${datePart} • ${timePart}`;
+      }
+
+      function openScheduleModal(id, e) {
+        if (e) e.stopPropagation();
+        const pl = playlists.find((p) => p.id === id);
+        if (!pl) return;
+
+        schedulingPlaylistId = id;
+        const sch = normalizeSchedule(pl.schedule);
+
+        document.getElementById("sch-modal-subtitle").innerText =
+          `${pl.name} [${pl.zone}]`;
+        document.getElementById("sch-enabled").checked = sch.enabled;
+        document.getElementById("sch-date-mode").value = sch.dateMode;
+        document.getElementById("sch-start-date").value = sch.startDate;
+        document.getElementById("sch-end-date").value = sch.endDate;
+        document.getElementById("sch-use-time").checked = sch.useTime;
+        document.getElementById("sch-start-time").value = sch.startTime;
+        document.getElementById("sch-end-time").value = sch.endTime;
+
+        updateScheduleModalFields();
+        document.getElementById("schedule-modal").classList.remove("hidden");
+        document.body.classList.add("overflow-hidden");
+      }
+
+      function closeScheduleModal() {
+        schedulingPlaylistId = null;
+        document.getElementById("schedule-modal").classList.add("hidden");
+        document.body.classList.remove("overflow-hidden");
+      }
+
+      function updateScheduleModalFields() {
+        const enabled = document.getElementById("sch-enabled").checked;
+        const mode = document.getElementById("sch-date-mode").value;
+        const useTime = document.getElementById("sch-use-time").checked;
+
+        document
+          .getElementById("sch-fields-wrap")
+          .classList.toggle("hidden", !enabled);
+
+        const datesGrid = document.getElementById("sch-dates-grid");
+        const startWrap = document.getElementById("sch-start-date-wrap");
+        const endWrap = document.getElementById("sch-end-date-wrap");
+        const startLbl = document.getElementById("sch-start-date-label");
+        const endLbl = document.getElementById("sch-end-date-label");
+
+        const showStart = mode === "after" || mode === "range";
+        const showEnd = mode === "before" || mode === "range";
+
+        datesGrid.classList.toggle("hidden", !showStart && !showEnd);
+        startWrap.classList.toggle("hidden", !showStart);
+        endWrap.classList.toggle("hidden", !showEnd);
+
+        // Make single date field span full width cleanly
+        startWrap.classList.toggle("col-span-2", showStart && !showEnd);
+        endWrap.classList.toggle("col-span-2", showEnd && !showStart);
+
+        startLbl.innerText =
+          mode === "after" ? "On or After Date" : "Start Date";
+        endLbl.innerText = mode === "before" ? "On or Before Date" : "End Date";
+
+        document
+          .getElementById("sch-time-wrap")
+          .classList.toggle("hidden", !useTime);
+      }
+
+      function savePlaylistSchedule() {
+        const pl = playlists.find((p) => p.id === schedulingPlaylistId);
+        if (!pl) return;
+
+        const enabled = document.getElementById("sch-enabled").checked;
+        const dateMode = document.getElementById("sch-date-mode").value;
+        const startDate = document.getElementById("sch-start-date").value;
+        const endDate = document.getElementById("sch-end-date").value;
+        const useTime = document.getElementById("sch-use-time").checked;
+        const startTime = document.getElementById("sch-start-time").value;
+        const endTime = document.getElementById("sch-end-time").value;
+
+        if (enabled) {
+          if (dateMode === "before" && !endDate) {
+            showToast("Please select an End Date.");
+            return;
+          }
+          if (dateMode === "after" && !startDate) {
+            showToast("Please select a Start Date.");
+            return;
+          }
+          if (dateMode === "range") {
+            if (!startDate || !endDate) {
+              showToast("Please select both Start and End dates.");
+              return;
+            }
+            if (startDate > endDate) {
+              showToast("Start Date cannot be after End Date.");
+              return;
+            }
+          }
+          if (useTime) {
+            if (!startTime || !endTime) {
+              showToast("Please select both Start and End times.");
+              return;
+            }
+            if (startTime === endTime) {
+              showToast("Start Time and End Time cannot be identical.");
+              return;
+            }
+          }
+        }
+
+        pl.schedule = {
+          enabled,
+          dateMode,
+          startDate,
+          endDate,
+          useTime,
+          startTime,
+          endTime,
+        };
+
+        closeScheduleModal();
+
+        // Re-check conflicts if this playlist is currently enabled
+        let hadConflict = false;
+        if (pl.enabled !== false) {
+          hadConflict = resolvePlaylistConflicts(pl.id);
+        }
+
+        renderPlaylistsUI();
+        if (!hadConflict) {
+          showToast(
+            enabled
+              ? `Schedule saved for "${pl.name}".`
+              : `Schedule cleared for "${pl.name}".`,
+          );
+        }
+      }
+
       function savePlaylist() {
         const name = document.getElementById("pl-name").value.trim();
         const zone = document.getElementById("pl-zone").value;
@@ -5991,7 +6457,8 @@
               zone,
               scenes: [...activePlaylistScenes],
               repeat: repeatCount,
-              enabled: playlists[idx].enabled !== false, // Preserve existing state
+              enabled: playlists[idx].enabled !== false,
+              schedule: normalizeSchedule(playlists[idx].schedule),
             };
             savedId = editingPlaylistId;
             isEnabledNow = playlists[idx].enabled;
@@ -6005,19 +6472,16 @@
             zone,
             scenes: [...activePlaylistScenes],
             repeat: repeatCount,
-            enabled: true, // Default to ON
+            enabled: true,
+            schedule: normalizeSchedule(null),
           });
           isEnabledNow = true;
           showToast(`Playlist "${name}" created.`);
         }
 
-        // MUTUAL EXCLUSIVITY: Automatically turn OFF other playlists in the SAME zone if this one is ON
+        // Only disable conflicting playlists in the same zone
         if (isEnabledNow && savedId) {
-          playlists.forEach((p) => {
-            if (p.id !== savedId && p.zone === zone) {
-              p.enabled = false;
-            }
-          });
+          resolvePlaylistConflicts(savedId);
         }
 
         cancelPlaylistForm();
@@ -6068,13 +6532,9 @@
 
         pl.enabled = status;
 
-        // Optional: Automatically turn OFF other playlists sharing the SAME zone
+        // Automatically disable ONLY conflicting playlists in the same zone
         if (status) {
-          playlists.forEach((p) => {
-            if (p.id !== id && p.zone === pl.zone) {
-              p.enabled = false;
-            }
-          });
+          resolvePlaylistConflicts(id);
         }
         renderPlaylistsUI();
       }
@@ -6092,10 +6552,11 @@
 
         playlists.forEach((pl) => {
           const isInf = pl.repeat === -1;
-          const isEnabled = pl.enabled !== false; // defaults to true
+          const isEnabled = pl.enabled !== false;
+          const hasSchedule = Boolean(pl.schedule && pl.schedule.enabled);
+          const scheduleSummary = formatScheduleSummary(pl.schedule);
 
           const chip = document.createElement("div");
-          // Removed manual width calculations, reduced gap to 1, and py-2.5 to py-1.5
           chip.className = `flex flex-col gap-1 w-full px-3 py-1.5 rounded-lg text-xs font-mono-code border transition cursor-pointer ${
             isEnabled
               ? "bg-slate-800/90 text-cyan-300 border-cyan-500 shadow-[0_0_8px_rgba(0,242,254,0.15)]"
@@ -6104,13 +6565,27 @@
           chip.onclick = () => editPlaylist(pl.id);
 
           chip.innerHTML = `
-            <div class="flex items-center justify-between gap-4">
+            <div class="flex items-center justify-between gap-2">
               <span class="font-bold truncate">📋 ${pl.name}</span>
-              <div class="flex items-center gap-3" onclick="event.stopPropagation()">
+              <div class="flex items-center gap-2.5 shrink-0" onclick="event.stopPropagation()">
+                <!-- Schedule Clock Icon -->
+                <button
+                  type="button"
+                  onclick="openScheduleModal('${pl.id}', event)"
+                  title="${hasSchedule ? "Edit Schedule: " + scheduleSummary : "Set Schedule"}"
+                  class="p-1 rounded-md transition ${
+                    hasSchedule
+                      ? "text-amber-400 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40"
+                      : "text-slate-400 hover:text-cyan-300 hover:bg-slate-700/60 border border-transparent"
+                  }"
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </button>
                 <!-- ON/OFF Toggle Switch -->
                 <label class="relative inline-flex items-center cursor-pointer" title="Toggle On/Off">
                   <input type="checkbox" class="sr-only peer" ${isEnabled ? "checked" : ""} onchange="togglePlaylistStatus('${pl.id}', this.checked, event)">
-                  <!-- Changed translate-x-full to translate-x-4 to fix the alignment -->
                   <div class="w-8 h-4 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-4 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-cyan-500"></div>
                 </label>
                 <!-- Delete Button -->
@@ -6120,6 +6595,11 @@
             <div class="text-[10px] ${isEnabled ? "text-slate-400" : "text-slate-600"} truncate">
               [${pl.zone}] → ${pl.scenes.length} Scenes (${isInf ? "∞ Loop" : pl.repeat + "x"})
             </div>
+            ${
+              hasSchedule
+                ? `<div class="text-[10px] ${isEnabled ? "text-amber-400/90" : "text-slate-500"} truncate">🕒 ${scheduleSummary}</div>`
+                : ""
+            }
           `;
           container.appendChild(chip);
         });

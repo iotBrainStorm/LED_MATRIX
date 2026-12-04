@@ -62,6 +62,7 @@ int currentAutoLuxBrightness = 7;               // Mapped brightness (0-15)
 
 #define MAX_ZONES 20
 #define MAX_SCENES 100
+#define MAX_PLAYLISTS 30
 #define CONFIG_FILE "/config.json"
 const char *BUILD_ETAG = "\"" __DATE__ "-" __TIME__ "\"";
 
@@ -975,6 +976,7 @@ struct ZoneConfig {
   uint8_t sceneCount = 0;
   uint8_t currentSceneIdx = 0; // Index in sceneList
 
+  int activePlaylistIdx = -1; // <-- NEW: tracks currently running scheduled playlist
   int playlistRepeat = 1;
   int playlistLoopCounter = 0;
 
@@ -983,12 +985,35 @@ struct ZoneConfig {
   unsigned long stateStartTime = 0;
 };
 
+struct PlaylistSchedule {
+  bool enabled = false;
+  uint8_t dateMode = 0;  // 0=everyday, 1=before, 2=after, 3=range
+  int32_t startDate = 0; // YYYYMMDD
+  int32_t endDate = 0;   // YYYYMMDD
+  bool useTime = false;
+  int16_t startMin = 0; // 0..1439
+  int16_t endMin = 0;   // 0..1439
+};
+
+struct PlaylistConfig {
+  bool enabled = false;
+  char name[32] = "";
+  char zoneName[32] = "";
+  int repeat = -1;
+  uint8_t sceneList[MAX_SCENES];
+  uint8_t sceneCount = 0;
+  PlaylistSchedule schedule;
+};
+
 // Changed to pointers to save ~65KB of static DRAM!
 SceneConfig *scenes = nullptr;
 uint8_t totalScenes = 0;
 
 ZoneConfig *zones = nullptr;
 uint8_t activeZoneCount = 0;
+
+PlaylistConfig *playlists = nullptr;
+uint8_t totalPlaylists = 0;
 
 // ==========================================
 // STRING & TEMPLATE PARSING UTILITIES
@@ -1976,6 +2001,126 @@ bool matchScene(uint8_t sIdx, const char *target) {
   return false;
 }
 
+int32_t parseDateYYYYMMDD(const char *str) {
+  if (!str || strlen(str) < 10)
+    return 0;
+  int y = 0, m = 0, d = 0;
+  if (sscanf(str, "%d-%d-%d", &y, &m, &d) == 3) {
+    return (int32_t)(y * 10000 + m * 100 + d);
+  }
+  return 0;
+}
+
+int16_t parseTimeMinutes(const char *str) {
+  if (!str || strlen(str) < 4)
+    return -1;
+  int h = 0, m = 0;
+  if (sscanf(str, "%d:%d", &h, &m) == 2) {
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return (int16_t)(h * 60 + m);
+    }
+  }
+  return -1;
+}
+
+bool isScheduleActiveNow(const PlaylistSchedule &sch, const struct tm &t) {
+  if (!sch.enabled)
+    return true; // Always-on playlist
+
+  int32_t curDate = (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
+
+  // 1. Date check
+  if (sch.dateMode == 1) { // before (<= endDate)
+    if (sch.endDate > 0 && curDate > sch.endDate)
+      return false;
+  } else if (sch.dateMode == 2) { // after (>= startDate)
+    if (sch.startDate > 0 && curDate < sch.startDate)
+      return false;
+  } else if (sch.dateMode == 3) { // range (startDate..endDate)
+    if (sch.startDate > 0 && curDate < sch.startDate)
+      return false;
+    if (sch.endDate > 0 && curDate > sch.endDate)
+      return false;
+  }
+
+  // 2. Optional Time check: half-open [startMin, endMin)
+  if (sch.useTime && sch.startMin >= 0 && sch.endMin >= 0 && sch.startMin != sch.endMin) {
+    int16_t curMin = (int16_t)(t.tm_hour * 60 + t.tm_min);
+    if (sch.startMin < sch.endMin) {
+      if (curMin < sch.startMin || curMin >= sch.endMin)
+        return false;
+    } else {
+      // Overnight range (e.g. 22:00 to 06:00)
+      if (curMin < sch.startMin && curMin >= sch.endMin)
+        return false;
+    }
+  }
+
+  return true;
+}
+
+void evaluateZoneSchedules(bool forceApply = false) {
+  if (isMusicSyncActive || activeZoneCount == 0 || !zones || !playlists)
+    return;
+
+  time_t now = time(nullptr);
+  struct tm t;
+  if (!localtime_r(&now, &t))
+    return;
+
+  bool anyChanged = false;
+
+  for (uint8_t z = 0; z < activeZoneCount; z++) {
+    int matchedIdx = -1;
+
+    for (uint8_t p = 0; p < totalPlaylists; p++) {
+      if (!playlists[p].enabled || playlists[p].sceneCount == 0)
+        continue;
+      if (strcmp(playlists[p].zoneName, zones[z].name) != 0)
+        continue;
+
+      if (isScheduleActiveNow(playlists[p].schedule, t)) {
+        matchedIdx = p;
+        break;
+      }
+    }
+
+    if (matchedIdx != zones[z].activePlaylistIdx || forceApply) {
+      zones[z].activePlaylistIdx = matchedIdx;
+      anyChanged = true;
+
+      if (matchedIdx >= 0) {
+        PlaylistConfig &pl = playlists[matchedIdx];
+        zones[z].sceneCount = pl.sceneCount;
+        zones[z].playlistRepeat = pl.repeat;
+        zones[z].playlistLoopCounter = 0;
+        strncpy(zones[z].playlistName, pl.name, sizeof(zones[z].playlistName) - 1);
+        zones[z].playlistName[sizeof(zones[z].playlistName) - 1] = '\0';
+
+        for (uint8_t i = 0; i < pl.sceneCount; i++) {
+          zones[z].sceneList[i] = pl.sceneList[i];
+        }
+
+        WebLogf("[Schedule] Zone '%s' -> Active Playlist: '%s' (%u scenes)\n",
+                zones[z].name, zones[z].playlistName, zones[z].sceneCount);
+        startZoneScene(z, 0);
+      } else {
+        zones[z].sceneCount = 0;
+        zones[z].playlistName[0] = '\0';
+        zones[z].state = ZSTATE_FINISHED;
+        P.displayClear(z);
+        if (!forceApply) {
+          WebLogf("[Schedule] Zone '%s' -> No scheduled playlist active. Cleared.\n", zones[z].name);
+        }
+      }
+    }
+  }
+
+  if (anyChanged || forceApply) {
+    checkHourlyChimeStatus();
+  }
+}
+
 void loadConfiguration() {
   if (!SPIFFS.exists(CONFIG_FILE)) {
     WebLog("[Config] No saved config found in flash. Generating defaults...\n");
@@ -1990,6 +2135,8 @@ void loadConfiguration() {
       scenes = new SceneConfig[MAX_SCENES];
     if (!zones)
       zones = new ZoneConfig[MAX_ZONES];
+    if (!playlists)
+      playlists = new PlaylistConfig[MAX_PLAYLISTS];
     return;
   }
 
@@ -2002,9 +2149,9 @@ void loadConfiguration() {
   // --- CRITICAL FIX 2: Reset zone counts so loop() doesn't process garbage if JSON fails ---
   activeZoneCount = 0;
   totalScenes = 0;
+  totalPlaylists = 0;
   isMusicSyncActive = false;
 
-  // 1. FREE THE OLD ARRAYS TEMPORARILY TO GUARANTEE MAX HEAP SPACE FOR JSON PARSER!
   if (scenes) {
     delete[] scenes;
     scenes = nullptr;
@@ -2012,6 +2159,10 @@ void loadConfiguration() {
   if (zones) {
     delete[] zones;
     zones = nullptr;
+  }
+  if (playlists) {
+    delete[] playlists;
+    playlists = nullptr;
   }
 
   // 2. PARSE JSON WITH MAXIMAL FREE MEMORY
@@ -2027,6 +2178,7 @@ void loadConfiguration() {
   // 3. IMMEDIATELY RE-ALLOCATE THE CLEAN ARRAYS
   scenes = new SceneConfig[MAX_SCENES];
   zones = new ZoneConfig[MAX_ZONES];
+  playlists = new PlaylistConfig[MAX_PLAYLISTS];
 
   if (err) {
     WebLogf(" [Config] JSON Deserialization error: %s\n", err.c_str());
@@ -2252,60 +2404,76 @@ void loadConfiguration() {
   }
 
   // =========================================================================
-  // OPTIONAL PLAYLIST PARSING & OVERRIDE
+  // PARSE ENABLED PLAYLISTS & SCHEDULES INTO RAM
   // =========================================================================
+  totalPlaylists = 0;
   if (doc["playlists"].is<JsonArray>()) {
     JsonArray plArr = doc["playlists"].as<JsonArray>();
     for (JsonObject pl : plArr) {
+      if (totalPlaylists >= MAX_PLAYLISTS)
+        break;
       bool isEnabled = pl["enabled"] | true;
       if (!isEnabled)
-        continue; // Skip this playlist entirely if turned off
+        continue;
+
       const char *plZone = pl["zone"] | "";
-      int plRepeat = pl["repeat"] | -1;
+      JsonArray plScenes = pl["scenes"].as<JsonArray>();
+      if (plScenes.isNull() || plScenes.size() == 0)
+        continue;
 
-      for (uint8_t z = 0; z < activeZoneCount; z++) {
-        if (strcmp(zones[z].name, plZone) == 0) {
-          JsonArray plScenes = pl["scenes"].as<JsonArray>();
-          if (plScenes.size() > 0) {
-            uint8_t tempSceneList[MAX_SCENES];
-            uint8_t matchedCount = 0;
+      PlaylistConfig &dst = playlists[totalPlaylists];
+      dst.enabled = true;
+      dst.repeat = pl["repeat"] | -1;
+      dst.sceneCount = 0;
 
-            for (JsonVariant sVar : plScenes) {
-              const char *targetName = sVar.as<const char *>();
-              for (uint8_t s = 0; s < totalScenes; s++) {
-                if (matchScene(s, targetName) && matchedCount < MAX_SCENES) {
-                  tempSceneList[matchedCount++] = s;
-                  break;
-                }
-              }
-            }
+      const char *pNameTemp = pl["name"] | "Playlist";
+      strncpy(dst.name, pNameTemp, sizeof(dst.name) - 1);
+      dst.name[sizeof(dst.name) - 1] = '\0';
 
-            // Only overwrite zone queue if scenes were successfully matched
-            if (matchedCount > 0) {
-              zones[z].sceneCount = matchedCount;
-              zones[z].playlistRepeat = plRepeat;
-              zones[z].playlistLoopCounter = 0;
+      strncpy(dst.zoneName, plZone, sizeof(dst.zoneName) - 1);
+      dst.zoneName[sizeof(dst.zoneName) - 1] = '\0';
 
-              // Extract and save the Playlist name
-              const char *pNameTemp = pl["name"] | "Playlist";
-              strncpy(zones[z].playlistName, pNameTemp, sizeof(zones[z].playlistName) - 1);
-              zones[z].playlistName[sizeof(zones[z].playlistName) - 1] = '\0';
-
-              for (uint8_t i = 0; i < matchedCount; i++) {
-                zones[z].sceneList[i] = tempSceneList[i];
-              }
-              WebLogf("[Config] Applied Playlist '%s' to Zone %u (%u scenes, repeat: %d)\n",
-                      zones[z].playlistName, z, zones[z].sceneCount, plRepeat);
-            }
+      for (JsonVariant sVar : plScenes) {
+        const char *targetName = sVar.as<const char *>();
+        for (uint8_t s = 0; s < totalScenes; s++) {
+          if (matchScene(s, targetName) && dst.sceneCount < MAX_SCENES) {
+            dst.sceneList[dst.sceneCount++] = s;
+            break;
           }
-          break;
         }
       }
+
+      if (dst.sceneCount == 0)
+        continue;
+
+      // Parse Schedule Object (optional, defaults to always-on)
+      dst.schedule = PlaylistSchedule();
+      if (pl["schedule"].is<JsonObject>()) {
+        JsonObject sch = pl["schedule"];
+        dst.schedule.enabled = sch["enabled"] | false;
+        const char *dMode = sch["dateMode"] | "everyday";
+        if (strcmp(dMode, "before") == 0)
+          dst.schedule.dateMode = 1;
+        else if (strcmp(dMode, "after") == 0)
+          dst.schedule.dateMode = 2;
+        else if (strcmp(dMode, "range") == 0)
+          dst.schedule.dateMode = 3;
+        else
+          dst.schedule.dateMode = 0;
+
+        dst.schedule.startDate = parseDateYYYYMMDD(sch["startDate"] | "");
+        dst.schedule.endDate = parseDateYYYYMMDD(sch["endDate"] | "");
+        dst.schedule.useTime = sch["useTime"] | false;
+        dst.schedule.startMin = parseTimeMinutes(sch["startTime"] | "");
+        dst.schedule.endMin = parseTimeMinutes(sch["endTime"] | "");
+      }
+
+      totalPlaylists++;
     }
   }
 
   // =========================================================================
-  // INITIALIZE HARDWARE ZONES & START PLAYLISTS
+  // INITIALIZE HARDWARE ZONES & EVALUATE SCHEDULES
   // =========================================================================
   P.displayClear();
   WebLog("\n========================================\n");
@@ -2314,41 +2482,20 @@ void loadConfiguration() {
   WebLogf(" [Hardware]  Total Width: %d Columns (%s)\n", (MAX_DEVICES * 8), hardwareTypeStr);
   WebLogf(" [Hardware]  Max Config : %d Allowed\n", ABSOLUTE_MAX_DEVICES);
   WebLogf(" [Setup]     Formed %d Unique Physical Zones\n", activeZoneCount);
-  WebLogf(" [Content]   %d Total Scenes Loaded to RAM\n", totalScenes);
+  WebLogf(" [Content]   %d Scenes | %d Enabled Playlists\n", totalScenes, totalPlaylists);
   WebLog("----------------------------------------\n");
 
-  // 1. Check if any playlists are actually active
-  bool hasActivePlaylists = false;
   for (uint8_t z = 0; z < activeZoneCount; z++) {
-    if (zones[z].sceneCount > 0) {
-      hasActivePlaylists = true;
-      break;
-    }
-  }
-
-  // 2. If no active playlists exist, force a full-screen mDNS scroller fallback
-  if (!hasActivePlaylists) {
-    WebLog("[Config] No active playlists. Display will remain blank (OFF).\n");
-    activeZoneCount = 0; // This prevents the ESP from trying to animate anything
-  }
-
-  // 3. Update buzzer status and print inside the setup block
-  checkHourlyChimeStatus();
-
-  // 4. Register the zones and print hardware assignment logs
-  for (uint8_t z = 0; z < activeZoneCount; z++) {
+    zones[z].activePlaylistIdx = -1;
     P.setZone(z, zones[z].startDev, zones[z].endDev);
-    WebLogf("  -> Zone %u ('%s'): Modules [%u..%u] | Queued %u Scenes\n",
-            z, zones[z].name, zones[z].startDev, zones[z].endDev, zones[z].sceneCount);
+    WebLogf("  -> Zone %u ('%s'): Modules [%u..%u]\n",
+            z, zones[z].name, zones[z].startDev, zones[z].endDev);
   }
 
-  // 5. Close the setup block with an extra newline
   WebLog("========================================\n\n");
 
-  // 6. Start the scenes (this will trigger the [mainLoop] prints below the footer)
-  for (uint8_t z = 0; z < activeZoneCount; z++) {
-    startZoneScene(z, 0); // Start scene 0 for this zone
-  }
+  // Activate whichever playlists match current date/time
+  evaluateZoneSchedules(true);
 }
 
 // ==========================================
@@ -3255,6 +3402,7 @@ void setup() {
 
   scenes = new SceneConfig[MAX_SCENES];
   zones = new ZoneConfig[MAX_ZONES];
+  playlists = new PlaylistConfig[MAX_PLAYLISTS];
 
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, LOW);
@@ -3563,6 +3711,7 @@ void loop() {
     bool pollCustomTemplates = (millis() - lastCustomPoll >= 1000);
     if (pollCustomTemplates) {
       lastCustomPoll = millis();
+      evaluateZoneSchedules(false);
     }
 
     for (uint8_t z = 0; z < activeZoneCount; z++) {
@@ -3641,6 +3790,7 @@ void loop() {
       char buf[32];
       strftime(buf, sizeof(buf), "%d.%m.%Y %H:%M:%S", &timeinfo);
       WebLogf("\n [NTP Callback] Synchronized successfully: %s\n\n", buf);
+      evaluateZoneSchedules(false); // Immediately switch playlists once real NTP time arrives
     }
     checkWiFiAndStartServer();
   }
