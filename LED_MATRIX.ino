@@ -83,6 +83,7 @@ const int daylightOffset_sec = 0;
 
 bool ahtFound = false;
 volatile bool configUpdated = false;
+volatile bool ntpHasSynced = false;
 volatile bool sysRestartReq = false;
 volatile bool sysForgetWifiReq = false;
 volatile bool sysFactoryResetReq = false;
@@ -2027,9 +2028,12 @@ bool matchScene(uint8_t sIdx, const char *target) {
 int32_t parseDateYYYYMMDD(const char *str) {
   if (!str || strlen(str) < 10)
     return 0;
-  int y = 0, m = 0, d = 0;
-  if (sscanf(str, "%d-%d-%d", &y, &m, &d) == 3) {
-    return (int32_t)(y * 10000 + m * 100 + d);
+  int a = 0, b = 0, c = 0;
+  if (sscanf(str, "%d-%d-%d", &a, &b, &c) == 3) {
+    return (int32_t)(a * 10000 + b * 100 + c); // YYYY-MM-DD
+  }
+  if (sscanf(str, "%d/%d/%d", &a, &b, &c) == 3) {
+    return (int32_t)(c * 10000 + b * 100 + a); // DD/MM/YYYY fallback
   }
   return 0;
 }
@@ -2046,40 +2050,58 @@ int16_t parseTimeMinutes(const char *str) {
   return -1;
 }
 
+bool isDateAllowed(const PlaylistSchedule &sch, int32_t checkDate) {
+  if (sch.dateMode == 1) // before (<= endDate)
+    return (sch.endDate > 0) && (checkDate <= sch.endDate);
+  if (sch.dateMode == 2) // after (>= startDate)
+    return (sch.startDate > 0) && (checkDate >= sch.startDate);
+  if (sch.dateMode == 3) // range (startDate..endDate)
+    return (sch.startDate > 0 && sch.endDate > 0) &&
+           (checkDate >= sch.startDate && checkDate <= sch.endDate);
+  return true; // everyday
+}
+
 bool isScheduleActiveNow(const PlaylistSchedule &sch, const struct tm &t) {
   if (!sch.enabled)
     return true; // Always-on playlist
 
-  int32_t curDate = (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
+  if (!isOfflineMode && !ntpHasSynced)
+    return false; // Wait for real NTP time at boot
 
-  // 1. Date check
-  if (sch.dateMode == 1) { // before (<= endDate)
-    if (sch.endDate > 0 && curDate > sch.endDate)
-      return false;
-  } else if (sch.dateMode == 2) { // after (>= startDate)
-    if (sch.startDate > 0 && curDate < sch.startDate)
-      return false;
-  } else if (sch.dateMode == 3) { // range (startDate..endDate)
-    if (sch.startDate > 0 && curDate < sch.startDate)
-      return false;
-    if (sch.endDate > 0 && curDate > sch.endDate)
-      return false;
+  int32_t todayDate = (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
+
+  if (!sch.useTime) {
+    return isDateAllowed(sch, todayDate);
   }
 
-  // 2. Optional Time check: half-open [startMin, endMin)
-  if (sch.useTime && sch.startMin >= 0 && sch.endMin >= 0 && sch.startMin != sch.endMin) {
-    int16_t curMin = (int16_t)(t.tm_hour * 60 + t.tm_min);
-    if (sch.startMin < sch.endMin) {
-      if (curMin < sch.startMin || curMin >= sch.endMin)
-        return false;
-    } else {
-      // Overnight range (e.g. 22:00 to 06:00)
-      if (curMin < sch.startMin && curMin >= sch.endMin)
-        return false;
+  // Fail closed if time is enabled but malformed
+  if (sch.startMin < 0 || sch.endMin < 0 || sch.startMin == sch.endMin) {
+    return false;
+  }
+
+  int16_t curMin = (int16_t)(t.tm_hour * 60 + t.tm_min);
+
+  if (sch.startMin < sch.endMin) {
+    // Daytime window on todayDate
+    if (curMin < sch.startMin || curMin >= sch.endMin)
+      return false;
+    return isDateAllowed(sch, todayDate);
+  } else {
+    // Overnight window (e.g. 22:00..06:00)
+    if (curMin >= sch.startMin) {
+      // Evening portion belongs to today
+      return isDateAllowed(sch, todayDate);
     }
+    if (curMin < sch.endMin) {
+      // Early-morning spill belongs to yesterday's shift
+      struct tm yest = t;
+      yest.tm_mday -= 1;
+      mktime(&yest);
+      int32_t yestDate = (yest.tm_year + 1900) * 10000 + (yest.tm_mon + 1) * 100 + yest.tm_mday;
+      return isDateAllowed(sch, yestDate);
+    }
+    return false;
   }
-
-  return true;
 }
 
 void evaluateZoneSchedules(bool forceApply = false) {
@@ -2534,6 +2556,7 @@ volatile time_t lastNtpSyncTime = 0;
 
 void timeSyncCallback(struct timeval *tv) {
   lastNtpSyncTime = tv->tv_sec;
+  ntpHasSynced = true;
   ntpSyncPendingLog = true; // Hand off logging safely to loop() on Core 1
 }
 

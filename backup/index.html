@@ -6050,12 +6050,29 @@
 
         // 5. Playlists
         if (Array.isArray(data.playlists)) {
-          playlists = data.playlists.map((pl, index) => ({
+          playlists = data.playlists.slice(0, 30).map((pl, index) => ({
             ...pl,
             id: pl.id || `pl_imported_${Date.now()}_${index}`,
             enabled: pl.enabled !== false,
             schedule: normalizeSchedule(pl.schedule),
           }));
+
+          // Auto-disable conflicting enabled playlists in the same zone (first one wins, matching ESP32)
+          const accepted = [];
+          playlists.forEach((pl) => {
+            if (!pl.enabled) return;
+            const hasConflict = accepted.some(
+              (a) =>
+                a.zone === pl.zone &&
+                schedulesConflict(a.schedule, pl.schedule),
+            );
+            if (hasConflict) {
+              pl.enabled = false;
+            } else {
+              accepted.push(pl);
+            }
+          });
+
           renderPlaylistsUI();
         }
         populatePlaylistZoneDropdown();
@@ -6431,49 +6448,66 @@
         };
       }
 
-      function getDateBounds(sch) {
+      function dateStrToDayNum(str) {
+        const n = dateStrToInt(str);
+        if (n === null) return null;
+        const y = Math.floor(n / 10000);
+        const m = Math.floor((n % 10000) / 100);
+        const d = n % 100;
+        return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+      }
+
+      function getDateDayBounds(sch) {
         if (!sch || !sch.enabled || sch.dateMode === "everyday") {
           return [-Infinity, Infinity];
         }
         if (sch.dateMode === "before") {
-          return [-Infinity, dateStrToInt(sch.endDate) ?? Infinity];
+          return [-Infinity, dateStrToDayNum(sch.endDate) ?? Infinity];
         }
         if (sch.dateMode === "after") {
-          return [dateStrToInt(sch.startDate) ?? -Infinity, Infinity];
+          return [dateStrToDayNum(sch.startDate) ?? -Infinity, Infinity];
         }
-        const s = dateStrToInt(sch.startDate) ?? -Infinity;
-        const e = dateStrToInt(sch.endDate) ?? Infinity;
-        return [Math.min(s, e), Math.max(s, e)];
+        const s = dateStrToDayNum(sch.startDate);
+        const e = dateStrToDayNum(sch.endDate);
+        if (s === null || e === null || s > e) return null; // Invalid/empty range
+        return [s, e];
       }
 
-      function getTimeSegments(sch) {
+      // Returns array of { dMin, dMax, tStart, tEnd } spans
+      function getScheduleSpans(sch) {
+        const bounds = getDateDayBounds(sch);
+        if (!bounds) return [];
+        const [dMin, dMax] = bounds;
+
         if (!sch || !sch.enabled || !sch.useTime) {
-          return [[0, 1440]];
+          return [{ dMin, dMax, tStart: 0, tEnd: 1440 }];
         }
+
         const s = timeStrToMin(sch.startTime);
         const e = timeStrToMin(sch.endTime);
-        if (s === null || e === null || s === e) {
-          return [[0, 1440]];
-        }
+        if (s === null || e === null || s === e) return [];
+
         if (s < e) {
-          return [[s, e]];
+          return [{ dMin, dMax, tStart: s, tEnd: e }];
         }
-        const segs = [[s, 1440]];
-        if (e > 0) segs.push([0, e]);
-        return segs;
+
+        // Overnight: evening on [dMin..dMax], morning spill on [dMin+1..dMax+1]
+        const spans = [{ dMin, dMax, tStart: s, tEnd: 1440 }];
+        if (e > 0) {
+          spans.push({ dMin: dMin + 1, dMax: dMax + 1, tStart: 0, tEnd: e });
+        }
+        return spans;
       }
 
       function schedulesConflict(schA, schB) {
-        const [aMin, aMax] = getDateBounds(schA);
-        const [bMin, bMax] = getDateBounds(schB);
-        const datesOverlap = aMin <= bMax && bMin <= aMax;
-        if (!datesOverlap) return false;
+        const spansA = getScheduleSpans(schA);
+        const spansB = getScheduleSpans(schB);
 
-        const segsA = getTimeSegments(schA);
-        const segsB = getTimeSegments(schB);
-        for (const [s1, e1] of segsA) {
-          for (const [s2, e2] of segsB) {
-            if (s1 < e2 && s2 < e1) return true;
+        for (const a of spansA) {
+          for (const b of spansB) {
+            const datesOverlap = a.dMin <= b.dMax && b.dMin <= a.dMax;
+            const timesOverlap = a.tStart < b.tEnd && b.tStart < a.tEnd;
+            if (datesOverlap && timesOverlap) return true;
           }
         }
         return false;
@@ -6685,6 +6719,10 @@
         }
         if (activePlaylistScenes.length === 0) {
           showToast("Please add at least one scene to the playlist sequence.");
+          return;
+        }
+        if (!editingPlaylistId && playlists.length >= 30) {
+          showToast("Hardware Limit Reached: Maximum of 30 playlists allowed.");
           return;
         }
 
