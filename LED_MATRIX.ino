@@ -117,9 +117,18 @@ struct FsFileUploadSession {
   size_t bytesWritten = 0;
   bool fileOpened = false;
   bool ok = false;
+  bool completed = false;
   char errorMsg[64] = "";
 };
 FsFileUploadSession fsUploadSession;
+
+struct ConfigUploadSession {
+  bool active = false;
+  AsyncWebServerRequest *owner = nullptr;
+  File file;
+  bool ok = false;
+};
+ConfigUploadSession cfgUploadSession;
 
 struct SmallJsonBody {
   char data[MAX_SMALL_JSON_BYTES + 1];
@@ -507,7 +516,8 @@ void WebLog(const String &msg) {
   Serial.print(cleanMsg);
 
   // SAFETY GUARD: Check Free Heap, Max Contiguous Block, AND WebSocket Queue space!
-  if (wsTerminal.count() > 0 &&
+  if (xPortGetCoreID() == 1 &&
+      wsTerminal.count() > 0 &&
       ESP.getFreeHeap() > 25000 &&
       ESP.getMaxAllocHeap() > 15000 &&
       wsTerminal.availableForWriteAll()) {
@@ -607,7 +617,7 @@ void stopStatusBlink() {
 #define BUZZER_PIN 26 // Connect Active Buzzer + to GPIO 26
 
 bool hourlyChimeEnabled = false;
-unsigned long buzzerTurnOffTime = 0;
+unsigned long buzzerStartTime = 0;
 bool isBuzzerOn = false;
 
 // Double beep variables for config saving
@@ -1308,6 +1318,8 @@ void clearVUZone(MD_MAX72XX *mx, int startCol, int endCol) {
 // REAL-TIME AUDIO SAMPLING & VU DRAWING
 // ==========================================
 void runMusicSyncFrame() {
+  if (!i2sInitialized)
+    return;
   static unsigned long lastVUDraw = 0;
   if (millis() - lastVUDraw < 15)
     return;
@@ -1339,6 +1351,11 @@ void runMusicSyncFrame() {
 
   int64_t sum = 0;
   int sampleCount = totalBytesRead / sizeof(int32_t);
+
+  if (sampleCount <= 0)
+    return;
+  if (sampleCount > MAX_SUPPORTED_FFT)
+    sampleCount = MAX_SUPPORTED_FFT;
 
   for (int i = 0; i < sampleCount; i++) {
     int32_t sample = i2sRawBuffer[i] >> 14;
@@ -1729,8 +1746,10 @@ void runMusicSyncFrame() {
 // UNIFIED BRIGHTNESS CONTROLLER
 // ==========================================
 void updateDisplayBrightness() {
+  if (!P_ptr)
+    return;
   MD_MAX72XX *mx = P.getGraphicObject();
-  if (!mx)
+  if (!mx || !zones || !scenes)
     return;
 
   if (isMusicSyncActive) {
@@ -1745,9 +1764,13 @@ void updateDisplayBrightness() {
   } else {
     // 2. TEXT MODE: Apply safely per-zone, bypassing Parola's internal cache
     for (uint8_t z = 0; z < MAX_ZONES; z++) {
-      // FIX: Added 'sceneCount > 0' to prevent memory corruption on empty playlists
       if (zones[z].inUse && zones[z].sceneCount > 0 && zones[z].state != ZSTATE_FINISHED) {
+        if (zones[z].currentSceneIdx >= zones[z].sceneCount)
+          continue;
         uint8_t sIdx = zones[z].sceneList[zones[z].currentSceneIdx];
+        if (sIdx >= totalScenes)
+          continue;
+
         uint8_t target = scenes[sIdx].brightness;
 
         if (scenes[sIdx].autoBrightness && bh1750Found) {
@@ -2122,69 +2145,65 @@ void evaluateZoneSchedules(bool forceApply = false) {
 }
 
 void loadConfiguration() {
-  if (!SPIFFS.exists(CONFIG_FILE)) {
-    WebLog("[Config] No saved config found in flash. Generating defaults...\n");
-    saveDefaultConfiguration();
-  }
-  updateSpiffsStatsCache();
-
-  File file = SPIFFS.open(CONFIG_FILE, "r");
-  if (!file) {
-    WebLog("[Config] Failed to open /config.json\n");
-    if (!scenes)
-      scenes = new SceneConfig[MAX_SCENES];
-    if (!zones)
-      zones = new ZoneConfig[MAX_ZONES];
-    if (!playlists)
-      playlists = new PlaylistConfig[MAX_PLAYLISTS];
+  if (!scenes)
+    scenes = new (std::nothrow) SceneConfig[MAX_SCENES];
+  if (!zones)
+    zones = new (std::nothrow) ZoneConfig[MAX_ZONES];
+  if (!playlists)
+    playlists = new (std::nothrow) PlaylistConfig[MAX_PLAYLISTS];
+  if (!scenes || !zones || !playlists) {
+    WebLog("[Config] CRITICAL: Out of memory for config arrays!\n");
     return;
   }
 
-  // --- CRITICAL FIX 1: Stop animations & clear dangling pointers BEFORE deleting arrays ---
+  // Stop animations & clear dangling pointers BEFORE resetting arrays
   P.displayClear();
   for (uint8_t z = 0; z < MAX_ZONES; z++) {
     P.displayZoneText(z, "", PA_CENTER, 0, 0, PA_PRINT, PA_NO_EFFECT);
   }
 
-  // --- CRITICAL FIX 2: Reset zone counts so loop() doesn't process garbage if JSON fails ---
   activeZoneCount = 0;
   totalScenes = 0;
   totalPlaylists = 0;
   isMusicSyncActive = false;
 
-  if (scenes) {
-    delete[] scenes;
-    scenes = nullptr;
-  }
-  if (zones) {
-    delete[] zones;
-    zones = nullptr;
-  }
-  if (playlists) {
-    delete[] playlists;
-    playlists = nullptr;
-  }
+  // Reset arrays in place (Zero heap fragmentation!)
+  for (uint8_t i = 0; i < MAX_SCENES; i++)
+    scenes[i] = SceneConfig();
+  for (uint8_t i = 0; i < MAX_ZONES; i++)
+    zones[i] = ZoneConfig();
+  for (uint8_t i = 0; i < MAX_PLAYLISTS; i++)
+    playlists[i] = PlaylistConfig();
 
-  // 2. PARSE JSON WITH MAXIMAL FREE MEMORY
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   JsonDocument doc;
 #else
   DynamicJsonDocument doc(65536);
 #endif
 
-  DeserializationError err = deserializeJson(doc, file);
-  file.close();
+  DeserializationError err = DeserializationError::EmptyInput;
 
-  // 3. IMMEDIATELY RE-ALLOCATE THE CLEAN ARRAYS
-  scenes = new SceneConfig[MAX_SCENES];
-  zones = new ZoneConfig[MAX_ZONES];
-  playlists = new PlaylistConfig[MAX_PLAYLISTS];
+  if (fsMutex && xSemaphoreTake(fsMutex, pdMS_TO_TICKS(2000)) == pdTRUE) {
+    if (!SPIFFS.exists(CONFIG_FILE)) {
+      WebLog("[Config] No saved config found in flash. Generating defaults...\n");
+      saveDefaultConfiguration();
+    }
+    updateSpiffsStatsCache();
+
+    File file = SPIFFS.open(CONFIG_FILE, "r");
+    if (file) {
+      err = deserializeJson(doc, file);
+      file.close();
+    } else {
+      WebLog("[Config] Failed to open /config.json\n");
+    }
+    xSemaphoreGive(fsMutex);
+  }
 
   if (err) {
     WebLogf(" [Config] JSON Deserialization error: %s\n", err.c_str());
     return;
   }
-
   // =========================================================================
   // SAFE DEVELOPER CREDIT CHECK (NON-BLOCKING & BACKUP COMPATIBLE)
   // =========================================================================
@@ -2222,14 +2241,14 @@ void loadConfiguration() {
   if (doc["music_sync"].is<JsonObject>()) {
     musicSync.enabled = doc["music_sync"]["enabled"] | false;
     const char *zName = doc["music_sync"]["zone"] | "Zone 1";
-    strncpy(musicSync.zone, zName, sizeof(musicSync.zone) - 1);
+    strlcpy(musicSync.zone, zName, sizeof(musicSync.zone));
     musicSync.startCol = doc["music_sync"]["start_col"] | 0;
     musicSync.endCol = doc["music_sync"]["end_col"] | 39;
     const char *anim = doc["music_sync"]["animation"] | "VU Spectrum Bar";
-    strncpy(musicSync.animation, anim, sizeof(musicSync.animation) - 1);
+    strlcpy(musicSync.animation, anim, sizeof(musicSync.animation));
     musicSync.sensitivity = doc["music_sync"]["sensitivity"] | 20;
     const char *decay = doc["music_sync"]["peak_decay"] | "Smooth";
-    strncpy(musicSync.peakDecay, decay, sizeof(musicSync.peakDecay) - 1);
+    strlcpy(musicSync.peakDecay, decay, sizeof(musicSync.peakDecay));
     musicSync.brightness = doc["music_sync"]["brightness"] | 7;
     musicSync.autoBrightness = doc["music_sync"]["auto"] | true;
     musicSync.fftSamples = doc["music_sync"]["fft_samples"] | 256;
@@ -2240,10 +2259,19 @@ void loadConfiguration() {
     if (musicSync.fftSamples > MAX_SUPPORTED_FFT)
       musicSync.fftSamples = MAX_SUPPORTED_FFT;
 
-    // Dynamically spin up the FFT processor with the loaded settings
-    if (FFT != nullptr)
+    // Enforce valid power-of-2 FFT size and safe sample rate
+    if (musicSync.fftSamples != 64 && musicSync.fftSamples != 128 && musicSync.fftSamples != 256) {
+      musicSync.fftSamples = 256;
+    }
+    musicSync.samplingFreq = constrain(musicSync.samplingFreq, 8000, 44100);
+
+    if (FFT != nullptr) {
       delete FFT;
-    FFT = new ArduinoFFT<float>(vReal, vImag, musicSync.fftSamples, musicSync.samplingFreq);
+      FFT = nullptr;
+    }
+    if (musicSync.enabled) {
+      FFT = new (std::nothrow) ArduinoFFT<float>(vReal, vImag, musicSync.fftSamples, musicSync.samplingFreq);
+    }
 
   } else {
     musicSync.enabled = false;
@@ -2387,7 +2415,7 @@ void loadConfiguration() {
       if (activeZoneCount < MAX_ZONES) {
         targetZone = activeZoneCount;
         zones[targetZone].inUse = true;
-        strncpy(zones[targetZone].name, curScene.zoneName, sizeof(zones[targetZone].name) - 1);
+        strlcpy(zones[targetZone].name, curScene.zoneName, sizeof(zones[targetZone].name));
         zones[targetZone].startDev = sDev;
         zones[targetZone].endDev = eDev;
         zones[targetZone].sceneCount = 0;
@@ -2510,6 +2538,9 @@ void timeSyncCallback(struct timeval *tv) {
 }
 
 void initNTP() {
+  sntp_set_time_sync_notification_cb(timeSyncCallback);
+  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer1, ntpServer2);
+
   struct tm tmFallback = {0};
   tmFallback.tm_year = 2026 - 1900;
   tmFallback.tm_mon = 0;
@@ -2519,8 +2550,6 @@ void initNTP() {
   struct timeval tvFallback = {.tv_sec = tFallback, .tv_usec = 0};
   settimeofday(&tvFallback, nullptr);
 
-  sntp_set_time_sync_notification_cb(timeSyncCallback);
-  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer1, ntpServer2);
   WebLog("[NTP] Background SNTP service started.\n");
 }
 
@@ -2534,10 +2563,11 @@ bool connectToSavedWiFi() {
 
   WiFiManager wm;
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin();
 
   int attempts = 0;
-  const int MAX_ATTEMPTS = 10;
+  const int MAX_ATTEMPTS = 30; // 9 seconds (30 * 300ms) for slower routers/DHCP
 
   while (attempts < MAX_ATTEMPTS) {
     if (WiFi.status() == WL_CONNECTED) {
@@ -2555,9 +2585,10 @@ bool connectToSavedWiFi() {
   WebLog("\n[WARNING] No saved WiFi found! Starting Portal...\n");
   wm.setConfigPortalTimeout(180);
 
-  wm.setAPCallback([](WiFiManager *myWiFiManager) {
+  bool portalOpened = false;
+  wm.setAPCallback([&portalOpened](WiFiManager *myWiFiManager) {
+    portalOpened = true;
     WebLog("[WiFi] Entered AP Portal Mode!\n");
-    // Infinite fast blink (0.2s) while waiting for user to connect
     triggerStatusBlink(-1, 0.2);
   });
 
@@ -2565,15 +2596,21 @@ bool connectToSavedWiFi() {
   stopStatusBlink();
 
   if (success) {
-    WebLog("\n[SUCCESS] Connected via Portal\n");
+    WebLog("\n[SUCCESS] Connected via WiFiManager\n");
     WebLogf("[IP Address] : %s\n", WiFi.localIP().toString().c_str());
     WiFi.setSleep(false);
-    delay(500);
-    ESP.restart();
-
+    // Only restart if the user actually configured new credentials via AP portal
+    if (portalOpened) {
+      delay(500);
+      ESP.restart();
+    }
     return true;
   }
 
+  // Ensure AP is shut off and STA mode is restored after portal timeout
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WebLog("\n[INFO] Portal Timeout - Continuing in Offline Mode.\n");
   return false;
 }
@@ -2749,7 +2786,8 @@ void abortFsFileUploadIfOwner(AsyncWebServerRequest *req) {
     if (fsUploadSession.active && fsUploadSession.owner == req) {
       if (fsUploadSession.file)
         fsUploadSession.file.close();
-      if (spiffsMounted && fsUploadSession.fileOpened && fsUploadSession.path[0] != '\0' && SPIFFS.exists(fsUploadSession.path)) {
+      if (spiffsMounted && fsUploadSession.fileOpened && !fsUploadSession.completed &&
+          fsUploadSession.path[0] != '\0' && SPIFFS.exists(fsUploadSession.path)) {
         SPIFFS.remove(fsUploadSession.path);
       }
       fsUploadSession.active = false;
@@ -2781,6 +2819,7 @@ void handleFsFileUploadChunk(AsyncWebServerRequest *req, const String &filename,
     fsUploadSession.bytesWritten = 0;
     fsUploadSession.fileOpened = false;
     fsUploadSession.ok = false;
+    fsUploadSession.completed = false;
     fsUploadSession.path[0] = '\0';
     fsUploadSession.errorMsg[0] = '\0';
 
@@ -2830,6 +2869,7 @@ void handleFsFileUploadChunk(AsyncWebServerRequest *req, const String &filename,
         if (fsUploadSession.file) {
           fsUploadSession.file.flush();
           fsUploadSession.file.close();
+          fsUploadSession.completed = fsUploadSession.ok;
         }
         if (!fsUploadSession.ok && fsUploadSession.fileOpened && fsUploadSession.path[0] != '\0' && SPIFFS.exists(fsUploadSession.path)) {
           SPIFFS.remove(fsUploadSession.path);
@@ -2851,13 +2891,6 @@ void handleFsFileUploadChunk(AsyncWebServerRequest *req, const String &filename,
 // ASYNC HTTP SERVER ROUTING
 // ==========================================
 void setupWebServer() {
-
-  // Clean up old ghost sockets when a new terminal tab connects (max 2 active tabs)
-  wsTerminal.onEvent([](AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
-    if (type == WS_EVT_CONNECT) {
-      server->cleanupClients(2);
-    }
-  });
 
   server.addHandler(&wsTerminal);
 
@@ -3156,33 +3189,93 @@ void setupWebServer() {
       "/api/matrix/config",
       WebRequestMethod::HTTP_POST,
       [](AsyncWebServerRequest *request) {
-        request->send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Saved to Flash\"}");
+        bool ok = false;
+        if (fsMutex && xSemaphoreTake(fsMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
+          if (cfgUploadSession.active && cfgUploadSession.owner == request) {
+            ok = cfgUploadSession.ok;
+            if (cfgUploadSession.file)
+              cfgUploadSession.file.close();
+            cfgUploadSession.active = false;
+            cfgUploadSession.owner = nullptr;
+          }
+          xSemaphoreGive(fsMutex);
+        }
+        if (ok) {
+          configUpdated = true;
+          request->send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Saved to Flash\"}");
+        } else {
+          request->send(500, "application/json", "{\"status\":\"error\",\"message\":\"Flash write failed or busy\"}");
+        }
       },
       nullptr,
       [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-        // Retrieve the isolated file pointer for this specific connection
-        File *uploadFile = (File *)request->_tempObject;
+        if (!fsMutex || !spiffsMounted)
+          return;
 
         if (index == 0) {
-          if (SPIFFS.exists(CONFIG_FILE))
-            SPIFFS.remove(CONFIG_FILE);
-          // Allocate a new File object securely in the heap
-          uploadFile = new File(SPIFFS.open(CONFIG_FILE, "w"));
-          request->_tempObject = (void *)uploadFile;
+          if (xSemaphoreTake(fsMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
+            return;
+          if (cfgUploadSession.active || fsUploadSession.active) {
+            xSemaphoreGive(fsMutex);
+            return;
+          }
+          cfgUploadSession.active = true;
+          cfgUploadSession.owner = request;
+          cfgUploadSession.ok = false;
+
+          request->onDisconnect([request]() {
+            if (fsMutex && xSemaphoreTake(fsMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+              if (cfgUploadSession.active && cfgUploadSession.owner == request) {
+                if (cfgUploadSession.file)
+                  cfgUploadSession.file.close();
+                if (!cfgUploadSession.ok && SPIFFS.exists("/config.tmp")) {
+                  SPIFFS.remove("/config.tmp");
+                }
+                cfgUploadSession.active = false;
+                cfgUploadSession.owner = nullptr;
+              }
+              xSemaphoreGive(fsMutex);
+            }
+          });
+
+          if (SPIFFS.exists("/config.tmp"))
+            SPIFFS.remove("/config.tmp");
+          cfgUploadSession.file = SPIFFS.open("/config.tmp", "w");
+          if (cfgUploadSession.file)
+            cfgUploadSession.ok = true;
+          xSemaphoreGive(fsMutex);
         }
 
-        if (uploadFile && *uploadFile) {
-          uploadFile->write(data, len);
+        if (len > 0) {
+          if (xSemaphoreTake(fsMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            if (cfgUploadSession.active && cfgUploadSession.owner == request && cfgUploadSession.ok && cfgUploadSession.file) {
+              if (cfgUploadSession.file.write(data, len) != len) {
+                cfgUploadSession.ok = false;
+              }
+            }
+            xSemaphoreGive(fsMutex);
+          }
         }
 
         if (index + len >= total) {
-          if (uploadFile) {
-            uploadFile->close();
-            delete uploadFile; // Free the allocated File object
-            request->_tempObject = nullptr;
-            WebLogf("\n[SPIFFS] Streamed %u bytes to %s\n", total, CONFIG_FILE);
+          if (xSemaphoreTake(fsMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            if (cfgUploadSession.active && cfgUploadSession.owner == request) {
+              if (cfgUploadSession.file) {
+                cfgUploadSession.file.flush();
+                cfgUploadSession.file.close();
+              }
+              if (cfgUploadSession.ok) {
+                if (SPIFFS.exists(CONFIG_FILE))
+                  SPIFFS.remove(CONFIG_FILE);
+                cfgUploadSession.ok = SPIFFS.rename("/config.tmp", CONFIG_FILE);
+                updateSpiffsStatsCache();
+                Serial.printf("\n[SPIFFS] Streamed %u bytes to %s\n", (unsigned)total, CONFIG_FILE);
+              } else if (SPIFFS.exists("/config.tmp")) {
+                SPIFFS.remove("/config.tmp");
+              }
+            }
+            xSemaphoreGive(fsMutex);
           }
-          configUpdated = true;
         }
       });
 
@@ -3283,6 +3376,7 @@ void checkWiFiAndStartServer() {
     WebLog("\n [WiFi] Reconnected!\n");
     WebLogf("[WiFi] IP: %s\n", WiFi.localIP().toString().c_str());
     initMDNS();
+    sntp_restart();
     wasConnected = true;
   }
 
@@ -3368,8 +3462,8 @@ void handleBuzzer() {
     return;
   }
 
-  // 2. Handle Hourly Chime Shutoff
-  if (isBuzzerOn && currentMillis >= buzzerTurnOffTime) {
+  // 2. Handle Hourly Chime Shutoff (Rollover-safe)
+  if (isBuzzerOn && (currentMillis - buzzerStartTime >= 2000)) {
     digitalWrite(BUZZER_PIN, LOW);
     isBuzzerOn = false;
   }
@@ -3384,7 +3478,7 @@ void handleBuzzer() {
         lastChimeHour = t.tm_hour;
         isBuzzerOn = true;
         digitalWrite(BUZZER_PIN, HIGH);
-        buzzerTurnOffTime = currentMillis + 2000; // Beep for 2 seconds
+        buzzerStartTime = currentMillis; // Beep for 2 seconds
       }
     }
   }
@@ -3462,10 +3556,10 @@ void setup() {
 
       if (!deserializeJson(tempDoc, file, DeserializationOption::Filter(filter))) {
         if (tempDoc["matrix"]["modules"]) {
-          MAX_DEVICES = tempDoc["matrix"]["modules"].as<uint8_t>();
+          MAX_DEVICES = constrain(tempDoc["matrix"]["modules"].as<uint8_t>(), 1, MAX_SUPPORTED_DEVICES);
         }
         const char *hw = tempDoc["matrix"]["hardware_type"] | "FC16_HW";
-        strncpy(hardwareTypeStr, hw, sizeof(hardwareTypeStr) - 1);
+        strlcpy(hardwareTypeStr, hw, sizeof(hardwareTypeStr));
         HARDWARE_TYPE = parseHardwareType(hardwareTypeStr);
       }
       file.close();
@@ -3486,6 +3580,8 @@ void setup() {
   isOfflineMode = preferences.getBool("offline", false); // Default false = Online Mode
 
   if (isOfflineMode) {
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
     WebLog("\n[SYSTEM] Booting in OFFLINE MODE. Network disabled.\n");
     scrollStartupText("OFFLINE MODE");
 
@@ -3598,6 +3694,8 @@ void loop() {
     digitalWrite(BUZZER_PIN, LOW);
     delay(550);
 
+    MDNS.end();
+    SPIFFS.end();
     ESP.restart(); // Will reboot straight into the AP Portal Mode
   }
 
@@ -3608,8 +3706,11 @@ void loop() {
 
     // 1. Safely delete ONLY the configuration file, leaving HTML/UI intact
     WebLog("-> Erasing user settings (/config.json)...\n");
-    if (SPIFFS.exists(CONFIG_FILE)) {
-      SPIFFS.remove(CONFIG_FILE);
+    if (fsMutex && xSemaphoreTake(fsMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
+      if (SPIFFS.exists(CONFIG_FILE)) {
+        SPIFFS.remove(CONFIG_FILE);
+      }
+      xSemaphoreGive(fsMutex);
     }
 
     // 2. Erase WiFi credentials
@@ -3629,6 +3730,8 @@ void loop() {
     }
     delay(400);
 
+    MDNS.end();
+    SPIFFS.end();
     ESP.restart();
   }
 

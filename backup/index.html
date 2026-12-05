@@ -4801,6 +4801,10 @@
             if (musicSyncConfig.zone === oldName) {
               musicSyncConfig.zone = name;
             }
+            playlists.forEach((pl) => {
+              if (pl.zone === oldName) pl.zone = name;
+            });
+            renderPlaylistsUI();
             showToast(`Zone "${name}" updated.`);
           }
         } else {
@@ -4826,12 +4830,13 @@
 
         zones = zones.filter((z) => z.id !== id);
         scenes = scenes.filter((s) => s.config?.zone?.name !== target.name);
+        playlists = playlists.filter((pl) => pl.zone !== target.name);
+        renderPlaylistsUI();
 
         if (editingZoneId === id) resetZoneForm();
         if (editingSceneId && !scenes.some((s) => s.id === editingSceneId)) {
           resetSceneForm();
         }
-
         showToast(`Zone "${target.name}" removed.`);
         renderZonesUI();
         renderScenesUI();
@@ -4933,7 +4938,7 @@
 
         document.getElementById("scene-name").value = "";
         document.getElementById("plain-text-val").value = "";
-        document.getElementById("char-count").innerText = "10 / 250";
+        document.getElementById("char-count").innerText = "0 / 250";
         document.getElementById("custom-text-val").value =
           "{hh}:{mm}:{ss} {AMPM} | {TEM}{DEG}C {HUM}% | {DD}-{MMM}-{YYYY}";
         document.getElementById("msg-type").value = "plain";
@@ -5079,7 +5084,20 @@
 
       function removeScene(id) {
         pauseSimulation();
+        const targetScene = scenes.find((s) => s.id === id);
         scenes = scenes.filter((s) => s.id !== id);
+
+        if (targetScene) {
+          playlists.forEach((pl) => {
+            pl.scenes = pl.scenes.filter((name) => name !== targetScene.name);
+          });
+          playlists = playlists.filter((pl) => pl.scenes.length > 0);
+          activePlaylistScenes = activePlaylistScenes.filter(
+            (name) => name !== targetScene.name,
+          );
+          renderPlaylistsUI();
+          renderQueuedScenesUI();
+        }
 
         if (editingSceneId === id) {
           resetSceneForm();
@@ -5790,8 +5808,8 @@
           try {
             const data = JSON.parse(evt.target.result);
             applyConfigData(data);
-            document.getElementById("json-code-view").innerText =
-              JSON.stringify(generatePayload(), null, 2);
+            document.getElementById("json-code-view").innerHTML =
+              syntaxHighlightJSON(generatePayload());
             showToast("✓ Backup restored successfully!");
           } catch (err) {
             showToast("Error: Invalid JSON file!");
